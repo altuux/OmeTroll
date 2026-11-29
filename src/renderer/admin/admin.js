@@ -1356,9 +1356,27 @@
 
   // --- Settings Modal ---
   const modal = document.getElementById('settingsModal');
+  const profileInfoA = document.getElementById('profileInfoA');
+  const profileInfoB = document.getElementById('profileInfoB');
+
+  function renderSlotProfile(slotId, profile) {
+    const el = slotId === 'A' ? profileInfoA : profileInfoB;
+    if (!el || !profile) return;
+    el.textContent = `Cam: ${profile.cameraLabel} | Mic: ${profile.micLabel} | Chrome/${profile.chromeVersion} (${profile.hardwareConcurrency}c/${profile.deviceMemory}GB)`;
+  }
+
+  async function refreshSlotProfiles() {
+    try {
+      const profiles = await window.omeAdmin.getProfiles();
+      if (profiles?.A) renderSlotProfile('A', profiles.A);
+      if (profiles?.B) renderSlotProfile('B', profiles.B);
+    } catch (_) {}
+  }
+
   document.getElementById('btnSettings').addEventListener('click', () => {
     window.omeAdmin.setViewsVisible(false);
     modal.classList.remove('hidden');
+    refreshSlotProfiles();
   });
   document.getElementById('btnCloseModal').addEventListener('click', () => {
     modal.classList.add('hidden');
@@ -1376,8 +1394,31 @@
     window.omeAdmin.reloadSlot('B');
   });
 
-  document.getElementById('btnClearA').addEventListener('click', () => window.omeAdmin.clearSession('A'));
-  document.getElementById('btnClearB').addEventListener('click', () => window.omeAdmin.clearSession('B'));
+  async function handleClearSlot(slotId, btn) {
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = 'Wiping…';
+    try {
+      const res = await window.omeAdmin.clearSession(slotId);
+      if (res?.profile) {
+        renderSlotProfile(slotId, res.profile);
+        addLog(
+          'SYS',
+          `Slot ${slotId} wiped & rotated -> Cam: ${res.profile.cameraLabel}, Mic: ${res.profile.micLabel}, Chrome/${res.profile.chromeVersion}`
+        );
+      }
+    } catch (err) {
+      addLog('ERR', `Slot ${slotId} wipe failed: ${err.message}`);
+    } finally {
+      btn.textContent = origText;
+      btn.disabled = false;
+    }
+  }
+
+  const btnClearA = document.getElementById('btnClearA');
+  const btnClearB = document.getElementById('btnClearB');
+  btnClearA.addEventListener('click', () => handleClearSlot('A', btnClearA));
+  btnClearB.addEventListener('click', () => handleClearSlot('B', btnClearB));
 
   document.getElementById('btnDevA').addEventListener('click', () => window.omeAdmin.openDevTools('A'));
   document.getElementById('btnDevB').addEventListener('click', () => window.omeAdmin.openDevTools('B'));

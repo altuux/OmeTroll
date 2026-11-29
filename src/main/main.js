@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
@@ -30,13 +31,144 @@ let slotAView = null;
 let slotBView = null;
 let viewsVisible = true;
 
+const CAMERA_LABELS = [
+  'HD Pro Webcam C920 (046d:082d)',
+  'Logitech C922 Pro Stream Webcam (046d:085c)',
+  'Logitech BRIO (046d:085e)',
+  'Logitech HD Webcam C270 (046d:0825)',
+  'Integrated Webcam (0c45:671e)',
+  'Integrated Camera (13d3:56a2)',
+  'FaceTime HD Camera (Built-in)',
+  'USB2.0 HD UVC WebCam (13d3:5666)',
+  'HP Wide Vision HD Camera (0408:5365)',
+  'Lenovo EasyCamera (5986:2113)',
+  'Razer Kiyo (1532:0e03)',
+  'Microsoft LifeCam HD-3000 (045e:0779)',
+  'Elgato Facecam (0fd9:0078)',
+  'Dell Integrated Webcam HD (0c45:6723)'
+];
+
+const MIC_LABELS = [
+  'Default - Microphone (Realtek(R) Audio)',
+  'Default - Microphone Array (Intel® Smart Sound Technology)',
+  'Default - Microphone (High Definition Audio Device)',
+  'Default - Microphone (USB Audio Device)',
+  'Default - Yeti Stereo Microphone (046d:0ab7)',
+  'Default - HyperX SoloCast (03f0:028e)',
+  'Default - MacBook Pro Microphone (Built-in)',
+  'Default - Headset Microphone (Realtek USB Audio)',
+  'Default - Microphone (Conexant SmartAudio HD)',
+  'Default - Microphone (AMD Audio Device)'
+];
+
+const SPEAKER_LABELS = [
+  'Default - Speakers (Realtek(R) Audio)',
+  'Default - Speakers (High Definition Audio Device)',
+  'Default - Headphones (Realtek USB Audio)',
+  'Default - MacBook Pro Speakers (Built-in)',
+  'Default - Speakers (Intel® Display Audio)'
+];
+
+const CHROME_VERSIONS = [
+  '138.0.0.0',
+  '139.0.0.0',
+  '140.0.0.0',
+  '141.0.0.0',
+  '142.0.0.0',
+  '143.0.0.0',
+  '144.0.0.0',
+  '145.0.0.0'
+];
+
+const HW_CONCURRENCY_OPTIONS = [4, 6, 8, 12, 16];
+const DEVICE_MEMORY_OPTIONS = [4, 8];
+
+let slotProfiles = null;
+
+function getProfilesPath() {
+  return path.join(app.getPath('userData'), 'slot-profiles.json');
+}
+
+function randomHex(bytes = 32) {
+  return crypto.randomBytes(bytes).toString('hex');
+}
+
+function pickDifferent(list, exclude = []) {
+  const excluded = new Set(exclude.filter(Boolean));
+  const candidates = list.filter((item) => !excluded.has(item));
+  const pool = candidates.length > 0 ? candidates : list;
+  return pool[crypto.randomInt(pool.length)];
+}
+
+function generateSlotProfile(slotId, previousProfile = null, otherProfile = null) {
+  const prevSalt = previousProfile?.canvasSalt || 0;
+  const salts = [1, 2, 3, 4, 5, 6, 7].filter((s) => s !== prevSalt && s !== otherProfile?.canvasSalt);
+  return {
+    slotId,
+    cameraLabel: pickDifferent(CAMERA_LABELS, [previousProfile?.cameraLabel, otherProfile?.cameraLabel]),
+    micLabel: pickDifferent(MIC_LABELS, [previousProfile?.micLabel, otherProfile?.micLabel]),
+    speakerLabel: pickDifferent(SPEAKER_LABELS, [previousProfile?.speakerLabel, otherProfile?.speakerLabel]),
+    cameraDeviceId: randomHex(32),
+    cameraGroupId: randomHex(32),
+    micDeviceId: randomHex(32),
+    micGroupId: randomHex(32),
+    speakerGroupId: randomHex(32),
+    chromeVersion: pickDifferent(CHROME_VERSIONS, [previousProfile?.chromeVersion, otherProfile?.chromeVersion]),
+    hardwareConcurrency: pickDifferent(HW_CONCURRENCY_OPTIONS, [previousProfile?.hardwareConcurrency]),
+    deviceMemory: pickDifferent(DEVICE_MEMORY_OPTIONS, [previousProfile?.deviceMemory]),
+    canvasSalt: salts[crypto.randomInt(salts.length)],
+    rotatedAt: new Date().toISOString()
+  };
+}
+
+function saveSlotProfiles() {
+  if (!slotProfiles) return;
+  try {
+    fs.writeFileSync(getProfilesPath(), JSON.stringify(slotProfiles, null, 2));
+  } catch (err) {
+    logDebug(`[Profiles] Failed to save slot-profiles.json: ${err.message}`);
+  }
+}
+
+function ensureSlotProfiles() {
+  if (slotProfiles) return slotProfiles;
+  let loaded = {};
+  try {
+    const raw = fs.readFileSync(getProfilesPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') loaded = parsed;
+  } catch (_) {}
+
+  const valid = (p) => p && typeof p.cameraLabel === 'string' && typeof p.cameraDeviceId === 'string';
+  const profA = valid(loaded.A) ? loaded.A : generateSlotProfile('A');
+  const profB = valid(loaded.B) ? loaded.B : generateSlotProfile('B', null, profA);
+  slotProfiles = { A: profA, B: profB };
+  saveSlotProfiles();
+  return slotProfiles;
+}
+
+function getSlotProfile(slotId) {
+  const profiles = ensureSlotProfiles();
+  return slotId === 'B' ? profiles.B : profiles.A;
+}
+
+function rotateSlotProfile(slotId) {
+  const profiles = ensureSlotProfiles();
+  const key = slotId === 'B' ? 'B' : 'A';
+  const otherKey = key === 'A' ? 'B' : 'A';
+  profiles[key] = generateSlotProfile(key, profiles[key], profiles[otherKey]);
+  saveSlotProfiles();
+  return profiles[key];
+}
+
 function getCleanUserAgent(slotId) {
   const defaultUA = app.userAgentFallback || '';
   let ua = defaultUA
     .replace(/\s*Electron\/[^\s]+/g, '')
     .replace(/\s*ometroll\/[^\s]+/gi, '');
-  if (slotId === 'B') {
-    ua = ua.replace(/Chrome\/\d+\.\d+\.\d+\.\d+/, 'Chrome/139.0.0.0');
+  if (slotId === 'A' || slotId === 'B') {
+    const profile = getSlotProfile(slotId);
+    ua = ua.replace(/Chrome\/\d+\.\d+\.\d+\.\d+/, `Chrome/${profile.chromeVersion}`);
   }
   return ua;
 }
@@ -323,13 +455,66 @@ ipcMain.handle('admin:set-proxy', async (_event, { slotId, proxyRules }) => {
   return { ok: true, mode: 'fixed_servers', proxyRules: rules };
 });
 
+ipcMain.on('slot:get-profile', (event, slotId) => {
+  event.returnValue = getSlotProfile(slotId);
+});
+
+ipcMain.handle('admin:get-profiles', () => {
+  const profiles = ensureSlotProfiles();
+  return { A: profiles.A, B: profiles.B };
+});
+
 ipcMain.handle('admin:clear-session', async (_event, { slotId }) => {
   const partitionName = slotId === 'A' ? 'persist:slot-a' : 'persist:slot-b';
   const ses = session.fromPartition(partitionName);
-  await ses.clearStorageData();
   const view = slotId === 'A' ? slotAView : slotBView;
-  view?.webContents.reloadIgnoringCache();
-  return { ok: true };
+
+  // 1. Close active connections so sockets/WebSockets/HTTP2 sessions don't persist
+  try {
+    await ses.closeAllConnections();
+  } catch (_) {}
+
+  // 2. Wipe storage, HTTP cache, auth cache, DNS host cache, and JS/WASM code caches
+  await Promise.allSettled([
+    ses.clearStorageData(),
+    ses.clearCache(),
+    ses.clearAuthCache(),
+    ses.clearHostResolverCache(),
+    ses.clearCodeCaches({})
+  ]);
+
+  try {
+    ses.flushStorageData();
+  } catch (_) {}
+
+  // 3. Clear sessionStorage & navigation history on the active WebContents
+  if (view && !view.webContents.isDestroyed()) {
+    try {
+      await view.webContents.executeJavaScript('try { sessionStorage.clear(); } catch (_) {}', true);
+    } catch (_) {}
+    try {
+      if (view.webContents.navigationHistory && typeof view.webContents.navigationHistory.clear === 'function') {
+        view.webContents.navigationHistory.clear();
+      } else if (typeof view.webContents.clearHistory === 'function') {
+        view.webContents.clearHistory();
+      }
+    } catch (_) {}
+  }
+
+  // 4. Rotate device identity (camera/mic/speaker names, deviceIds, UA, hardware fingerprint)
+  const profile = rotateSlotProfile(slotId);
+  const newUA = getCleanUserAgent(slotId);
+  ses.setUserAgent(newUA);
+  if (view && !view.webContents.isDestroyed()) {
+    view.webContents.setUserAgent(newUA);
+    view.webContents.reloadIgnoringCache();
+  }
+
+  logDebug(
+    `[Slot ${slotId} clear-session] Wiped storage/cache/history & rotated identity -> cam="${profile.cameraLabel}", mic="${profile.micLabel}", Chrome/${profile.chromeVersion}`
+  );
+
+  return { ok: true, profile };
 });
 
 ipcMain.on('admin:open-devtools', (_event, target) => {

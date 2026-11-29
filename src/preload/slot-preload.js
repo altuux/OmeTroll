@@ -4,9 +4,11 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 const slotArg = process.argv.find((a) => a.startsWith('--ometroll-slot='));
 const slotId = slotArg ? slotArg.split('=')[1] : 'A';
+const profile = ipcRenderer.sendSync('slot:get-profile', slotId) || {};
 
 contextBridge.exposeInMainWorld('__omeTroll', {
   slotId,
+  profile,
   sendSignal: (payload) => ipcRenderer.send('slot:signal', payload),
   onSignal: (callback) => {
     const handler = (_event, payload) => callback(payload);

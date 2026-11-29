@@ -8,13 +8,34 @@
     return;
   }
 
-  // Differentiate Slot B browser fingerprint so Ome.TV treats A & B as distinct browsers
-  if (bridge.slotId === 'B') {
-    try {
-      Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 6, configurable: true });
-      Object.defineProperty(navigator, 'deviceMemory', { get: () => 4, configurable: true });
-    } catch (_) {}
+  const profile = bridge.profile || {};
+  const cameraLabel = profile.cameraLabel || 'HD Pro Webcam C920 (046d:082d)';
+  const micLabel = profile.micLabel || 'Default - Microphone (Realtek(R) Audio)';
+  const speakerLabel = profile.speakerLabel || 'Default - Speakers (Realtek(R) Audio)';
+  const cameraDeviceId = profile.cameraDeviceId || 'cam-default-01';
+  const cameraGroupId = profile.cameraGroupId || 'grp-cam-default-01';
+  const micDeviceId = profile.micDeviceId || 'mic-default-01';
+  const micGroupId = profile.micGroupId || 'grp-mic-default-01';
+  const speakerGroupId = profile.speakerGroupId || 'grp-spk-default-01';
 
+  // Apply per-slot hardware & canvas fingerprint profile (rotated on session wipe)
+  try {
+    if (profile.hardwareConcurrency) {
+      Object.defineProperty(navigator, 'hardwareConcurrency', {
+        get: () => profile.hardwareConcurrency,
+        configurable: true
+      });
+    }
+    if (profile.deviceMemory) {
+      Object.defineProperty(navigator, 'deviceMemory', {
+        get: () => profile.deviceMemory,
+        configurable: true
+      });
+    }
+  } catch (_) {}
+
+  if (profile.canvasSalt) {
+    const salt = profile.canvasSalt;
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
     HTMLCanvasElement.prototype.toDataURL = function (...args) {
       if (this.width > 0 && this.width < 400 && this.height > 0 && this.height < 200) {
@@ -22,7 +43,7 @@
         if (ctx) {
           try {
             const img = ctx.getImageData(0, 0, 1, 1);
-            img.data[0] = (img.data[0] ^ 1) & 255;
+            img.data[0] = (img.data[0] ^ salt) & 255;
             ctx.putImageData(img, 0, 0);
           } catch (_) {}
         }
@@ -137,7 +158,7 @@
 
     Object.defineProperty(track, 'label', {
       configurable: true,
-      get: () => 'HD Pro Webcam C920 (046d:082d)'
+      get: () => cameraLabel
     });
 
     track.getSettings = () => ({
@@ -145,7 +166,8 @@
       height: 720,
       frameRate: 30,
       aspectRatio: 1280 / 720,
-      deviceId: `cam-${devSeed}`,
+      deviceId: cameraDeviceId,
+      groupId: cameraGroupId,
       facingMode: 'user',
       resizeMode: 'none'
     });
@@ -154,7 +176,8 @@
       width: { min: 320, max: 1280 },
       height: { min: 240, max: 720 },
       frameRate: { min: 15, max: 30 },
-      deviceId: `cam-${devSeed}`,
+      deviceId: cameraDeviceId,
+      groupId: cameraGroupId,
       facingMode: ['user']
     });
 
@@ -202,11 +225,12 @@
 
     Object.defineProperty(baseTrack, 'label', {
       configurable: true,
-      get: () => 'Default - Microphone (Realtek Audio)'
+      get: () => micLabel
     });
 
     baseTrack.getSettings = () => ({
-      deviceId: `mic-${devSeed}`,
+      deviceId: micDeviceId,
+      groupId: micGroupId,
       sampleRate: 48000,
       channelCount: 1,
       echoCancellation: false,
@@ -462,31 +486,22 @@
   }
 
   // --- Spoof navigator.mediaDevices ---
-  let devSeed = '01';
-  try {
-    devSeed = localStorage.getItem('__omeTrollDevSeed');
-    if (!devSeed) {
-      devSeed = Math.random().toString(36).slice(2, 10);
-      localStorage.setItem('__omeTrollDevSeed', devSeed);
-    }
-  } catch (_) {}
-
   if (navigator.mediaDevices) {
     const fakeDevices = [
       {
-        deviceId: `cam-${devSeed}`,
+        deviceId: cameraDeviceId,
         kind: 'videoinput',
-        label: 'HD Pro Webcam C920 (046d:082d)',
-        groupId: `grp-cam-${devSeed}`,
+        label: cameraLabel,
+        groupId: cameraGroupId,
         toJSON() {
           return this;
         }
       },
       {
-        deviceId: `mic-${devSeed}`,
+        deviceId: micDeviceId,
         kind: 'audioinput',
-        label: 'Default - Microphone (Realtek Audio)',
-        groupId: `grp-mic-${devSeed}`,
+        label: micLabel,
+        groupId: micGroupId,
         toJSON() {
           return this;
         }
@@ -494,8 +509,8 @@
       {
         deviceId: 'default',
         kind: 'audiooutput',
-        label: 'Default Audio Output',
-        groupId: 'ometroll-group-spk',
+        label: speakerLabel,
+        groupId: speakerGroupId,
         toJSON() {
           return this;
         }

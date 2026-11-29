@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('omeAdmin', {
   setViewsVisible: (visible) => ipcRenderer.send('admin:set-views-visible', visible),
   setProxy: (slotId, proxyRules) => ipcRenderer.invoke('admin:set-proxy', { slotId, proxyRules }),
   clearSession: (slotId) => ipcRenderer.invoke('admin:clear-session', { slotId }),
+  getProfiles: () => ipcRenderer.invoke('admin:get-profiles'),
   openDevTools: (target) => ipcRenderer.send('admin:open-devtools', target),
   fetchMyInstants: (query) => ipcRenderer.invoke('admin:fetch-myinstants', query),
   fetchAudio: (soundPath) => ipcRenderer.invoke('admin:fetch-audio', soundPath)

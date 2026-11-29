@@ -782,6 +782,14 @@ select:focus, input[type="text"]:focus {
   flex: 1;
 }
 
+.profile-info {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 /* KEYBINDS MODAL & PICK MODE */
 .modal-box-wide {
   width: 680px;
