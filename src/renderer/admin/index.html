@@ -14,16 +14,25 @@
     </div>
 
     <div class="url-controls">
-      <select id="presetSelect" title="Site Presets">
+      <select id="presetSelect" title="Site Presets (loads into focused slot or Both)">
         <option value="https://ome.tv/">Ome.TV</option>
         <option value="https://uhmegle.com/">Uhmegle</option>
         <option value="https://www.chitchat.gg/">Chitchat</option>
         <option value="https://webcamtests.com/">Webcam Test</option>
       </select>
-      <input id="urlInput" type="text" value="https://ome.tv/" placeholder="https://ome.tv/" />
-      <button id="btnLoadBoth" class="btn btn-primary">Load</button>
-      <button id="btnReloadA" class="btn btn-ghost" title="Reload Slot A">Reload A</button>
-      <button id="btnReloadB" class="btn btn-ghost" title="Reload Slot B">Reload B</button>
+      <div class="slot-url-group" data-slot="A">
+        <span class="slot-url-badge slot-badge-a">A</span>
+        <input id="urlInputA" type="text" value="https://ome.tv/" placeholder="Slot A URL..." />
+        <button id="btnLoadA" class="btn btn-xs btn-primary" title="Load URL into Slot A">Go</button>
+        <button id="btnReloadA" class="btn btn-xs btn-ghost" title="Reload Slot A">&#8635;</button>
+      </div>
+      <div class="slot-url-group" data-slot="B">
+        <span class="slot-url-badge slot-badge-b">B</span>
+        <input id="urlInputB" type="text" value="https://ome.tv/" placeholder="Slot B URL..." />
+        <button id="btnLoadB" class="btn btn-xs btn-primary" title="Load URL into Slot B">Go</button>
+        <button id="btnReloadB" class="btn btn-xs btn-ghost" title="Reload Slot B">&#8635;</button>
+      </div>
+      <button id="btnLoadBoth" class="btn btn-xs btn-ghost" title="Load both slot URLs">Both</button>
     </div>
 
     <div class="top-actions">
@@ -137,6 +146,7 @@
         </div>
       </div>
       <div class="sb-cats">
+        <button class="btn btn-xs sb-cat" data-cat="liked" title="Liked Sounds">&#9829; Liked</button>
         <button class="btn btn-xs sb-cat active" data-cat="sfx">SFX</button>
         <button class="btn btn-xs sb-cat" data-cat="memes">Memes</button>
         <button class="btn btn-xs sb-cat" data-cat="viral">Viral</button>
@@ -464,7 +474,7 @@
       </div>
       <div class="modal-body">
         <p class="kb-hint">
-          Click a shortcut button and press any key or combo (e.g. <code>F1</code>, <code>Ctrl+1</code>, <code>Space</code>). Press <code>Esc</code> to cancel, <code>Backspace</code> to clear. Use <strong>+ Pick Any Button</strong> to bind any UI control or Soundboard pad.
+          Keybinds are <strong>global</strong> &mdash; they trigger even when OmeTroll is in the background. Click a shortcut button and press any key or combo (e.g. <code>F1</code>, <code>Ctrl+1</code>, <code>Alt+Q</code>). Press <code>Esc</code> to cancel, <code>Backspace</code> to clear. Use <strong>+ Pick Any Button</strong> to bind any UI control or Soundboard pad.
         </p>
         <div id="keybindsList" class="keybinds-list"></div>
       </div>

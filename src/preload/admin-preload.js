@@ -22,6 +22,12 @@ contextBridge.exposeInMainWorld('omeAdmin', {
     ipcRenderer.on('slot:keydown', handler);
     return () => ipcRenderer.removeListener('slot:keydown', handler);
   },
+  syncGlobalShortcuts: (bindings) => ipcRenderer.invoke('admin:sync-global-shortcuts', bindings),
+  onGlobalShortcut: (callback) => {
+    const handler = (_event, actionKey) => callback(actionKey);
+    ipcRenderer.on('global-shortcut:triggered', handler);
+    return () => ipcRenderer.removeListener('global-shortcut:triggered', handler);
+  },
   loadUrl: (target, url) => ipcRenderer.invoke('admin:load-url', { target, url }),
   reloadSlot: (target) => ipcRenderer.invoke('admin:reload', { target }),
   domAction: (target, action) => ipcRenderer.send('admin:dom-action', { target, action }),

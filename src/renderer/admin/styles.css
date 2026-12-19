@@ -79,7 +79,41 @@ input[type="range"]::-webkit-slider-thumb {
   align-items: center;
   gap: 6px;
   flex: 1;
-  max-width: 680px;
+  min-width: 0;
+}
+
+.slot-url-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 140px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+
+.slot-url-group:focus-within {
+  border-color: var(--border-strong);
+}
+
+.slot-url-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.slot-badge-a {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+
+.slot-badge-b {
+  background: rgba(167, 139, 250, 0.16);
+  color: #a78bfa;
 }
 
 select, input[type="text"] {
@@ -94,6 +128,10 @@ select, input[type="text"] {
 
 .url-controls input[type="text"] {
   flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 3px 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -372,13 +410,78 @@ select:focus, input[type="text"]:focus {
 
 .sb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
   gap: 6px;
   flex: 1;
   min-height: 0;
   align-content: start;
   overflow-y: auto;
   padding-right: 4px;
+}
+
+.sb-pad {
+  display: flex;
+  align-items: stretch;
+  min-height: 34px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-2);
+  overflow: hidden;
+  transition: border-color 0.1s;
+}
+
+.sb-pad:hover {
+  border-color: var(--border-strong);
+}
+
+.sb-pad .btn-sb {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 6px 7px;
+  min-height: 32px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-pad .btn-sb:hover:not(:disabled) {
+  background: #27272a;
+}
+
+.sb-like-btn {
+  flex-shrink: 0;
+  width: 26px;
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.1s, color 0.1s;
+}
+
+.sb-like-btn:hover {
+  background: #27272a;
+  color: #f87171;
+}
+
+.sb-like-btn.liked {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.sb-empty {
+  color: var(--muted);
+  font-size: 12px;
+  grid-column: 1 / -1;
+  padding: 12px 4px;
 }
 
 .sb-grid::-webkit-scrollbar,

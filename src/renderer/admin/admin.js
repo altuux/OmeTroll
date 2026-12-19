@@ -788,6 +788,10 @@
   });
 
   window.omeAdmin.onSlotNav((slotId, url) => {
+    const input = slotId === 'A' ? document.getElementById('urlInputA') : document.getElementById('urlInputB');
+    if (input && document.activeElement !== input && url) {
+      input.value = url;
+    }
     addLog(slotId, `Navigated to ${url}`);
   });
 
@@ -828,23 +832,53 @@
   }
   requestAnimationFrame(renderVU);
 
-  // --- UI Bindings: Top Bar ---
+  // --- UI Bindings: Top Bar (Split Slot A / Slot B URL Loading) ---
   const presetSelect = document.getElementById('presetSelect');
-  const urlInput = document.getElementById('urlInput');
+  const urlInputA = document.getElementById('urlInputA');
+  const urlInputB = document.getElementById('urlInputB');
+  let lastFocusedSlotUrl = null;
+
+  urlInputA.addEventListener('focus', () => { lastFocusedSlotUrl = 'A'; });
+  urlInputB.addEventListener('focus', () => { lastFocusedSlotUrl = 'B'; });
+
+  async function loadSlotUrl(target, rawUrl) {
+    const val = (rawUrl || '').trim();
+    if (!val) return;
+    const loaded = await window.omeAdmin.loadUrl(target, val);
+    if (target === 'A' || target === 'both') urlInputA.value = loaded;
+    if (target === 'B' || target === 'both') urlInputB.value = loaded;
+  }
 
   presetSelect.addEventListener('change', () => {
-    urlInput.value = presetSelect.value;
-    window.omeAdmin.loadUrl('both', urlInput.value);
+    const target = lastFocusedSlotUrl || 'both';
+    loadSlotUrl(target, presetSelect.value);
+  });
+
+  document.getElementById('btnLoadA').addEventListener('click', () => {
+    loadSlotUrl('A', urlInputA.value);
+  });
+
+  document.getElementById('btnLoadB').addEventListener('click', () => {
+    loadSlotUrl('B', urlInputB.value);
   });
 
   document.getElementById('btnLoadBoth').addEventListener('click', () => {
-    window.omeAdmin.loadUrl('both', urlInput.value);
+    const urlA = urlInputA.value.trim();
+    const urlB = urlInputB.value.trim();
+    if (urlA && urlB && urlA !== urlB) {
+      loadSlotUrl('A', urlA);
+      loadSlotUrl('B', urlB);
+    } else {
+      loadSlotUrl('both', urlA || urlB);
+    }
   });
 
-  urlInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      window.omeAdmin.loadUrl('both', urlInput.value);
-    }
+  urlInputA.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') loadSlotUrl('A', urlInputA.value);
+  });
+
+  urlInputB.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') loadSlotUrl('B', urlInputB.value);
   });
 
   document.getElementById('btnReloadA').addEventListener('click', () => window.omeAdmin.reloadSlot('A'));
@@ -1155,9 +1189,23 @@
   bindToggle('btnMicToA', 'micToA', null, null, updateAudioGains);
   bindToggle('btnMicToB', 'micToB', null, null, updateAudioGains);
 
-  // --- Soundboard (MyInstants Categories & Custom Audio Files) ---
+  // --- Soundboard (Refactored: Liked, MyInstants Categories & Custom Audio Files) ---
+  const LIKED_SOUNDS_STORAGE_KEY = 'ometroll_liked_sounds_v1';
   const activeSfxNodes = new Set();
   const customSounds = [];
+  const audioBufferCache = new Map();
+  let likedSounds = [];
+
+  try {
+    const raw = localStorage.getItem(LIKED_SOUNDS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) likedSounds = parsed;
+  } catch (_) {}
+
+  const sfxFileInput = document.getElementById('sfxFileInput');
+  const sbGrid = document.getElementById('sbGrid');
+  const sbSearchInput = document.getElementById('sbSearchInput');
+  const btnLoadInstants = document.getElementById('btnLoadInstants');
 
   function stopAllSfx() {
     for (const node of activeSfxNodes) {
@@ -1166,6 +1214,223 @@
       } catch (_) {}
     }
     activeSfxNodes.clear();
+  }
+
+  function playDecodedBuffer(buf) {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(sfxMasterGain);
+    src.onended = () => activeSfxNodes.delete(src);
+    src.start();
+    activeSfxNodes.add(src);
+  }
+
+  function getSoundId(item) {
+    if (item.id) return item.id;
+    return item.source === 'custom' ? `custom:${item.name}` : `remote:${item.url}`;
+  }
+
+  function isSoundLiked(id) {
+    return likedSounds.some((s) => s.id === id);
+  }
+
+  function saveLikedSounds() {
+    try {
+      localStorage.setItem(LIKED_SOUNDS_STORAGE_KEY, JSON.stringify(likedSounds));
+    } catch (_) {}
+  }
+
+  function toggleLikedSound(item) {
+    const id = getSoundId(item);
+    const idx = likedSounds.findIndex((s) => s.id === id);
+    let nowLiked = false;
+    if (idx >= 0) {
+      likedSounds.splice(idx, 1);
+      nowLiked = false;
+    } else {
+      likedSounds.unshift({
+        id,
+        name: item.name,
+        source: item.source || (item.url ? 'remote' : 'custom'),
+        url: item.url || null
+      });
+      nowLiked = true;
+    }
+    saveLikedSounds();
+    if (state.sbCategory === 'liked' && !sbSearchInput.value.trim()) {
+      renderLikedSounds();
+    }
+    return nowLiked;
+  }
+
+  async function playSoundItem(item, btnEl = null) {
+    if (item.source === 'custom' || !item.url) {
+      const local = item.buf
+        ? item
+        : customSounds.find((c) => c.id === item.id || c.name === item.name);
+      if (!local || !local.buf) {
+        addLog('error', `Custom sound "${item.name}" is not loaded in this session. Re-upload it via + File.`);
+        return;
+      }
+      playDecodedBuffer(local.buf);
+      return;
+    }
+
+    try {
+      let buf = audioBufferCache.get(item.url);
+      if (!buf) {
+        if (btnEl) btnEl.textContent = 'Loading...';
+        const bytes = await window.omeAdmin.fetchAudio(item.url);
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        buf = await audioCtx.decodeAudioData(ab);
+        audioBufferCache.set(item.url, buf);
+        if (btnEl) btnEl.textContent = item.name;
+      }
+      playDecodedBuffer(buf);
+    } catch (err) {
+      if (btnEl) btnEl.textContent = item.name;
+      addLog('error', `Audio load failed (${item.name}): ${err.message}`);
+    }
+  }
+
+  function createSoundPad(item) {
+    const id = getSoundId(item);
+    const normalized = {
+      id,
+      name: item.name,
+      source: item.source || (item.url ? 'remote' : 'custom'),
+      url: item.url || null,
+      buf: item.buf || null
+    };
+
+    const pad = document.createElement('div');
+    pad.className = 'sb-pad';
+
+    const playBtn = document.createElement('button');
+    playBtn.className = `btn btn-sb${normalized.source === 'remote' ? ' btn-sb-remote' : ''}`;
+    playBtn.textContent = normalized.name;
+    playBtn.title = normalized.name;
+    playBtn.dataset.sbId = normalized.id;
+    playBtn.dataset.sbName = normalized.name;
+    if (normalized.url) playBtn.dataset.sbUrl = normalized.url;
+    playBtn.addEventListener('click', () => playSoundItem(normalized, playBtn));
+
+    const likeBtn = document.createElement('button');
+    const liked = isSoundLiked(normalized.id);
+    likeBtn.className = `sb-like-btn${liked ? ' liked' : ''}`;
+    likeBtn.textContent = liked ? '♥' : '♡';
+    likeBtn.title = liked ? 'Remove from Liked' : 'Add to Liked';
+    likeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isNowLiked = toggleLikedSound(normalized);
+      likeBtn.classList.toggle('liked', isNowLiked);
+      likeBtn.textContent = isNowLiked ? '♥' : '♡';
+      likeBtn.title = isNowLiked ? 'Remove from Liked' : 'Add to Liked';
+    });
+
+    pad.appendChild(playBtn);
+    pad.appendChild(likeBtn);
+    return pad;
+  }
+
+  function renderSoundGrid(items, emptyMessage) {
+    sbGrid.innerHTML = '';
+    if (!items || items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'sb-empty';
+      empty.textContent = emptyMessage;
+      sbGrid.appendChild(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      frag.appendChild(createSoundPad(item));
+    }
+    sbGrid.appendChild(frag);
+  }
+
+  function renderLikedSounds(filterQuery = '') {
+    const q = filterQuery.trim().toLowerCase();
+    const list = q
+      ? likedSounds.filter((s) => s.name.toLowerCase().includes(q))
+      : likedSounds;
+    renderSoundGrid(
+      list,
+      q
+        ? `No liked sounds matching "${filterQuery}".`
+        : 'No liked sounds yet. Click ♥ on any sound pad to save it here.'
+    );
+  }
+
+  function renderCustomSounds(filterQuery = '') {
+    const q = filterQuery.trim().toLowerCase();
+    const list = q
+      ? customSounds.filter((s) => s.name.toLowerCase().includes(q))
+      : customSounds;
+    renderSoundGrid(
+      list,
+      q
+        ? `No custom sounds matching "${filterQuery}".`
+        : 'No custom audio files loaded yet. Click "+ File" to add MP3/WAV.'
+    );
+  }
+
+  async function loadSoundboard(query = '', category = state.sbCategory) {
+    const q = query.trim();
+    if (category === 'liked') {
+      renderLikedSounds(q);
+      return;
+    }
+    if (category === 'custom' && !q) {
+      renderCustomSounds();
+      return;
+    }
+    btnLoadInstants.disabled = true;
+    btnLoadInstants.textContent = '...';
+    try {
+      const items = await window.omeAdmin.fetchMyInstants({ query: q, category });
+      const normalized = items.map((item) => ({
+        id: `remote:${item.url}`,
+        name: item.name,
+        source: 'remote',
+        url: item.url
+      }));
+      renderSoundGrid(normalized, q ? `No sounds found for "${q}".` : 'No sounds available.');
+      addLog('admin', `Loaded ${items.length} sounds (${q ? `search: ${q}` : category})`);
+    } catch (err) {
+      addLog('error', `MyInstants fetch failed: ${err.message}`);
+    } finally {
+      btnLoadInstants.disabled = false;
+      btnLoadInstants.textContent = 'Fetch';
+    }
+  }
+
+  function playSoundboardTarget(target) {
+    if (!target) return false;
+    // Try direct playback by URL or ID first (works even when another category tab is active!)
+    if (target.url) {
+      playSoundItem({ id: target.sbId || `remote:${target.url}`, name: target.text, source: 'remote', url: target.url });
+      return true;
+    }
+    const likedMatch = likedSounds.find((s) => (target.sbId && s.id === target.sbId) || s.name === target.text);
+    if (likedMatch) {
+      playSoundItem(likedMatch);
+      return true;
+    }
+    const customMatch = customSounds.find((s) => (target.sbId && s.id === target.sbId) || s.name === target.text);
+    if (customMatch) {
+      playSoundItem(customMatch);
+      return true;
+    }
+    const pads = document.querySelectorAll('#sbGrid .btn-sb');
+    for (const pad of pads) {
+      if ((target.sbId && pad.dataset.sbId === target.sbId) || pad.dataset.sbName === target.text || pad.textContent.trim() === target.text) {
+        pad.click();
+        return true;
+      }
+    }
+    return false;
   }
 
   document.querySelectorAll('.sb-tgt').forEach((btn) => {
@@ -1183,41 +1448,6 @@
   });
 
   document.getElementById('btnStopSfx').addEventListener('click', stopAllSfx);
-
-  const sfxFileInput = document.getElementById('sfxFileInput');
-  const sbGrid = document.getElementById('sbGrid');
-  const sbSearchInput = document.getElementById('sbSearchInput');
-  const btnLoadInstants = document.getElementById('btnLoadInstants');
-  const audioBufferCache = new Map();
-
-  function playDecodedBuffer(buf) {
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    const src = audioCtx.createBufferSource();
-    src.buffer = buf;
-    src.connect(sfxMasterGain);
-    src.start();
-    activeSfxNodes.add(src);
-  }
-
-  function renderCustomSounds() {
-    sbGrid.innerHTML = '';
-    if (customSounds.length === 0) {
-      const empty = document.createElement('div');
-      empty.style.cssText = 'color:var(--muted);font-size:12px;grid-column:1/-1;padding:12px 4px;';
-      empty.textContent = 'No custom audio files loaded yet. Click "+ File" to add MP3/WAV.';
-      sbGrid.appendChild(empty);
-      return;
-    }
-    for (const item of customSounds) {
-      const btn = document.createElement('button');
-      btn.className = 'btn btn-sb';
-      btn.textContent = item.name;
-      btn.title = item.name;
-      btn.addEventListener('click', () => playDecodedBuffer(item.buf));
-      sbGrid.appendChild(btn);
-    }
-  }
-
   document.getElementById('btnUploadSfx').addEventListener('click', () => sfxFileInput.click());
 
   sfxFileInput.addEventListener('change', async (e) => {
@@ -1225,7 +1455,8 @@
     if (!file) return;
     const arrayBuf = await file.arrayBuffer();
     const audioBuf = await audioCtx.decodeAudioData(arrayBuf);
-    customSounds.push({ name: file.name.slice(0, 22), buf: audioBuf });
+    const name = file.name.slice(0, 22);
+    customSounds.push({ id: `custom:${name}`, name, source: 'custom', buf: audioBuf });
     if (state.sbCategory === 'custom') {
       renderCustomSounds();
     } else {
@@ -1234,67 +1465,23 @@
     sfxFileInput.value = '';
   });
 
-  async function loadMyInstants(query = '', category = state.sbCategory) {
-    if (category === 'custom' && !query.trim()) {
-      renderCustomSounds();
-      return;
-    }
-    btnLoadInstants.disabled = true;
-    btnLoadInstants.textContent = '...';
-    try {
-      const items = await window.omeAdmin.fetchMyInstants({ query, category });
-      sbGrid.innerHTML = '';
-
-      for (const item of items) {
-        const btn = document.createElement('button');
-        btn.className = 'btn btn-sb btn-sb-remote';
-        btn.textContent = item.name;
-        btn.title = item.name;
-        btn.addEventListener('click', async () => {
-          try {
-            let buf = audioBufferCache.get(item.url);
-            if (!buf) {
-              btn.textContent = 'Loading...';
-              const bytes = await window.omeAdmin.fetchAudio(item.url);
-              const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-              buf = await audioCtx.decodeAudioData(ab);
-              audioBufferCache.set(item.url, buf);
-              btn.textContent = item.name;
-            }
-            playDecodedBuffer(buf);
-          } catch (err) {
-            btn.textContent = item.name;
-            addLog('error', `Audio load failed (${item.name}): ${err.message}`);
-          }
-        });
-        sbGrid.appendChild(btn);
-      }
-      addLog('admin', `Loaded ${items.length} sounds (${query ? `search: ${query}` : category})`);
-    } catch (err) {
-      addLog('error', `MyInstants fetch failed: ${err.message}`);
-    } finally {
-      btnLoadInstants.disabled = false;
-      btnLoadInstants.textContent = 'Fetch';
-    }
-  }
-
   document.querySelectorAll('.sb-cat').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.sb-cat').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       state.sbCategory = btn.dataset.cat;
       sbSearchInput.value = '';
-      loadMyInstants('', state.sbCategory);
+      loadSoundboard('', state.sbCategory);
     });
   });
 
-  btnLoadInstants.addEventListener('click', () => loadMyInstants(sbSearchInput.value, state.sbCategory));
+  btnLoadInstants.addEventListener('click', () => loadSoundboard(sbSearchInput.value, state.sbCategory));
   sbSearchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') loadMyInstants(sbSearchInput.value, state.sbCategory);
+    if (e.key === 'Enter') loadSoundboard(sbSearchInput.value, state.sbCategory);
   });
 
   // Auto-load default MyInstants category on startup
-  loadMyInstants('', 'sfx');
+  loadSoundboard('', 'sfx');
 
   // --- Dedicated Sound Mixer Bindings ---
   bindToggle('smAudAtoB', 'audAtoB', null, null, updateAudioGains);
@@ -1650,7 +1837,9 @@
     { group: 'Soundboard & Mixer', id: 'smSfxToB', label: 'Mixer: SFX -> B' },
     { group: 'Soundboard & Mixer', id: 'smMicMon', label: 'Mixer: Mic Self-Monitor' },
 
-    { group: 'Navigation & Tabs', id: 'btnLoadBoth', label: 'Load URL' },
+    { group: 'Navigation & Tabs', id: 'btnLoadA', label: 'Load Slot A URL' },
+    { group: 'Navigation & Tabs', id: 'btnLoadB', label: 'Load Slot B URL' },
+    { group: 'Navigation & Tabs', id: 'btnLoadBoth', label: 'Load Both URLs' },
     { group: 'Navigation & Tabs', id: 'btnReloadA', label: 'Reload Slot A' },
     { group: 'Navigation & Tabs', id: 'btnReloadB', label: 'Reload Slot B' },
     { group: 'Navigation & Tabs', id: 'tabMixer', label: 'Tab: Deck' },
@@ -1687,11 +1876,121 @@
   const pickBindBanner = document.getElementById('pickBindBanner');
   let recordingActionKey = null;
   let pickMode = false;
+  let activeGlobalActionKeys = new Set();
+  const lastActionTriggerAt = new Map();
+
+  const CODE_TO_ACCELERATOR_KEY = {
+    Space: 'Space',
+    Enter: 'Return',
+    NumpadEnter: 'Return',
+    Tab: 'Tab',
+    Backspace: 'Backspace',
+    Delete: 'Delete',
+    Insert: 'Insert',
+    Home: 'Home',
+    End: 'End',
+    PageUp: 'PageUp',
+    PageDown: 'PageDown',
+    Escape: 'Escape',
+    ArrowUp: 'Up',
+    ArrowDown: 'Down',
+    ArrowLeft: 'Left',
+    ArrowRight: 'Right',
+    Minus: '-',
+    Equal: '=',
+    BracketLeft: '[',
+    BracketRight: ']',
+    Backslash: '\\',
+    Semicolon: ';',
+    Quote: "'",
+    Comma: ',',
+    Period: '.',
+    Slash: '/',
+    Backquote: '`',
+    NumpadDecimal: 'numdec',
+    NumpadAdd: 'numadd',
+    NumpadSubtract: 'numsub',
+    NumpadMultiply: 'nummult',
+    NumpadDivide: 'numdiv',
+    PrintScreen: 'PrintScreen',
+    MediaPlayPause: 'MediaPlayPause',
+    MediaStop: 'MediaStop',
+    MediaTrackNext: 'MediaNextTrack',
+    MediaTrackPrevious: 'MediaPreviousTrack',
+    AudioVolumeUp: 'VolumeUp',
+    AudioVolumeDown: 'VolumeDown',
+    AudioVolumeMute: 'VolumeMute'
+  };
+
+  function comboToAccelerator(bind) {
+    if (!bind || !bind.code) return null;
+    const parts = [];
+    if (bind.ctrl) parts.push('Control');
+    if (bind.alt) parts.push('Alt');
+    if (bind.shift) parts.push('Shift');
+    if (bind.meta) parts.push('Super');
+
+    let key = CODE_TO_ACCELERATOR_KEY[bind.code] || null;
+    if (!key) {
+      if (/^Key[A-Z]$/.test(bind.code)) key = bind.code.slice(3);
+      else if (/^Digit[0-9]$/.test(bind.code)) key = bind.code.slice(5);
+      else if (/^Numpad[0-9]$/.test(bind.code)) key = 'num' + bind.code.slice(6);
+      else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(bind.code)) key = bind.code;
+    }
+    if (!key) return null;
+    parts.push(key);
+    return parts.join('+');
+  }
+
+  async function syncGlobalKeybinds(pauseAll = false) {
+    if (!window.omeAdmin.syncGlobalShortcuts) return;
+    if (pauseAll) {
+      activeGlobalActionKeys = new Set();
+      await window.omeAdmin.syncGlobalShortcuts([]).catch(() => {});
+      return;
+    }
+    const bindings = [];
+    for (const [actionKey, entry] of Object.entries(keybindsMap)) {
+      if (!entry?.bind) continue;
+      const accelerator = comboToAccelerator(entry.bind);
+      if (accelerator) {
+        bindings.push({ actionKey, accelerator });
+      }
+    }
+    try {
+      const res = await window.omeAdmin.syncGlobalShortcuts(bindings);
+      activeGlobalActionKeys = new Set(res?.registered || []);
+      if (res?.failed?.length) {
+        addLog('admin', `Global shortcut fallback (app-only): ${res.failed.map((f) => f.accelerator).join(', ')}`);
+      }
+    } catch (err) {
+      addLog('error', `Global shortcut sync failed: ${err.message}`);
+    }
+  }
 
   function saveKeybinds() {
     try {
       localStorage.setItem(KEYBINDS_STORAGE_KEY, JSON.stringify(keybindsMap));
     } catch (_) {}
+    syncGlobalKeybinds(Boolean(recordingActionKey));
+  }
+
+  function triggerActionEntry(actionKey, entry) {
+    if (!entry?.target) return false;
+    const now = performance.now();
+    const prev = lastActionTriggerAt.get(actionKey) || 0;
+    if (now - prev < 120) return true;
+    lastActionTriggerAt.set(actionKey, now);
+
+    if (entry.target.type === 'soundboard') {
+      return playSoundboardTarget(entry.target);
+    }
+    const el = resolveTargetElement(entry.target);
+    if (el) {
+      el.click();
+      return true;
+    }
+    return false;
   }
 
   function formatKeyCombo(bind) {
@@ -1793,6 +2092,7 @@
           if (!keybindsMap[item.actionKey]) {
             keybindsMap[item.actionKey] = { label: item.label, target: item.target, bind: null };
           }
+          syncGlobalKeybinds(true);
           renderKeybindsList();
         });
 
@@ -1829,10 +2129,14 @@
   }
 
   function closeKeybindsModal() {
+    const wasRecording = Boolean(recordingActionKey);
     recordingActionKey = null;
     keybindsModal.classList.add('hidden');
     if (modal.classList.contains('hidden')) {
       window.omeAdmin.setViewsVisible(true);
+    }
+    if (wasRecording) {
+      syncGlobalKeybinds(false);
     }
   }
 
@@ -1876,10 +2180,13 @@
       label = builtin ? builtin.label : (btn.textContent.trim() || btn.title || btn.id);
       target = { type: 'id', id: btn.id };
     } else if (btn.closest('#sbGrid')) {
-      const text = btn.textContent.trim();
-      actionKey = `sb:${text}`;
+      if (btn.classList.contains('sb-like-btn')) return;
+      const text = btn.dataset.sbName || btn.textContent.trim();
+      const sbId = btn.dataset.sbId || null;
+      const url = btn.dataset.sbUrl || null;
+      actionKey = `sb:${sbId || text}`;
       label = `SFX: ${text}`;
-      target = { type: 'soundboard', text };
+      target = { type: 'soundboard', text, sbId, url };
     } else {
       const text = btn.textContent.trim() || 'Button';
       const idx = Array.from(document.querySelectorAll('button')).indexOf(btn);
@@ -1895,25 +2202,33 @@
     setPickMode(false);
     openKeybindsModal();
     recordingActionKey = actionKey;
+    syncGlobalKeybinds(true);
     renderKeybindsList();
   }, true);
 
   function handleKeybindTrigger(combo, fromInputOrSlot) {
-    // When typing in an input or inside a browser slot, only allow combos with Ctrl/Alt/Meta or F1-F12
+    // When typing in an input or inside a browser slot, only allow combos with Ctrl/Alt/Meta, F1-F24, or Numpad keys
     const isFunctionKey = /^F\d{1,2}$/.test(combo.code);
+    const isNumpadKey = /^Numpad/.test(combo.code);
     const hasModifier = combo.ctrl || combo.alt || combo.meta;
-    if (fromInputOrSlot && !hasModifier && !isFunctionKey) return false;
+    if (fromInputOrSlot && !hasModifier && !isFunctionKey && !isNumpadKey) return false;
 
-    for (const entry of Object.values(keybindsMap)) {
+    for (const [actionKey, entry] of Object.entries(keybindsMap)) {
       if (entry && entry.bind && isSameCombo(entry.bind, combo)) {
-        const el = resolveTargetElement(entry.target);
-        if (el) {
-          el.click();
-          return true;
-        }
+        if (triggerActionEntry(actionKey, entry)) return true;
       }
     }
     return false;
+  }
+
+  if (window.omeAdmin.onGlobalShortcut) {
+    window.omeAdmin.onGlobalShortcut((actionKey) => {
+      if (pickMode || recordingActionKey) return;
+      const entry = keybindsMap[actionKey];
+      if (entry) {
+        triggerActionEntry(actionKey, entry);
+      }
+    });
   }
 
   window.addEventListener('keydown', (e) => {
@@ -1936,6 +2251,7 @@
           delete keybindsMap[recordingActionKey];
         }
         recordingActionKey = null;
+        syncGlobalKeybinds(false);
         renderKeybindsList();
         return;
       }
@@ -1987,9 +2303,10 @@
       if (!keybindsModal.classList.contains('hidden') || !modal.classList.contains('hidden')) return;
       const combo = normalizeKeyboardInput(input);
       if (!combo) return;
-      handleKeybindTrigger(combo, true);
+      handleKeybindTrigger(combo, false);
     });
   }
 
+  syncGlobalKeybinds(false);
   updateAudioGains();
 })();

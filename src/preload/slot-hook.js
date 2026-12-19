@@ -18,7 +18,32 @@
   const micGroupId = profile.micGroupId || 'grp-mic-default-01';
   const speakerGroupId = profile.speakerGroupId || 'grp-spk-default-01';
 
-  // Apply per-slot hardware & canvas fingerprint profile (rotated on session wipe)
+  // Mask patched prototype methods so anti-tamper checks (e.g. toString() === "[native code]") pass
+  const nativeFnNames = new WeakMap();
+  const origFnToString = Function.prototype.toString;
+  const maskedToString = function toString() {
+    if (nativeFnNames.has(this)) {
+      return `function ${nativeFnNames.get(this)}() { [native code] }`;
+    }
+    return origFnToString.call(this);
+  };
+  nativeFnNames.set(maskedToString, 'toString');
+  try {
+    Object.defineProperty(Function.prototype, 'toString', {
+      value: maskedToString,
+      configurable: true,
+      writable: true
+    });
+  } catch (_) {}
+
+  function maskNative(fn, name) {
+    if (typeof fn === 'function') {
+      nativeFnNames.set(fn, name || fn.name || '');
+    }
+    return fn;
+  }
+
+  // Apply per-slot hardware, screen, UA-CH, Canvas, WebGL & Audio fingerprint profile
   try {
     if (profile.hardwareConcurrency) {
       Object.defineProperty(navigator, 'hardwareConcurrency', {
@@ -32,24 +57,166 @@
         configurable: true
       });
     }
+    if (profile.chromeVersion && navigator.userAgentData) {
+      const major = String(profile.chromeVersion).split('.')[0];
+      const origUAD = navigator.userAgentData;
+      const spoofedBrands = [
+        { brand: 'Chromium', version: major },
+        { brand: 'Google Chrome', version: major },
+        { brand: 'Not_A Brand', version: '24' }
+      ];
+      const spoofedFullList = [
+        { brand: 'Chromium', version: profile.chromeVersion },
+        { brand: 'Google Chrome', version: profile.chromeVersion },
+        { brand: 'Not_A Brand', version: '24.0.0.0' }
+      ];
+      const proxyUAD = {
+        get brands() {
+          return spoofedBrands.map((b) => ({ ...b }));
+        },
+        get mobile() {
+          return Boolean(origUAD.mobile);
+        },
+        get platform() {
+          return origUAD.platform || 'Linux';
+        },
+        toJSON() {
+          return { brands: this.brands, mobile: this.mobile, platform: this.platform };
+        },
+        async getHighEntropyValues(hints) {
+          const base = typeof origUAD.getHighEntropyValues === 'function'
+            ? await origUAD.getHighEntropyValues(hints).catch(() => ({}))
+            : {};
+          return {
+            ...base,
+            brands: spoofedBrands.map((b) => ({ ...b })),
+            fullVersionList: spoofedFullList.map((b) => ({ ...b })),
+            uaFullVersion: profile.chromeVersion
+          };
+        }
+      };
+      Object.defineProperty(navigator, 'userAgentData', {
+        get: () => proxyUAD,
+        configurable: true
+      });
+    }
+    if (profile.screenWidth && profile.screenHeight && window.screen) {
+      const sw = profile.screenWidth;
+      const sh = profile.screenHeight;
+      const availH = Math.max(480, sh - 40);
+      Object.defineProperty(window.screen, 'width', { get: () => sw, configurable: true });
+      Object.defineProperty(window.screen, 'height', { get: () => sh, configurable: true });
+      Object.defineProperty(window.screen, 'availWidth', { get: () => sw, configurable: true });
+      Object.defineProperty(window.screen, 'availHeight', { get: () => availH, configurable: true });
+    }
   } catch (_) {}
 
   if (profile.canvasSalt) {
     const salt = profile.canvasSalt;
+    // Skip tiny anti-spoof probe canvases (e.g. 10x10) and our own 1280x720 virtual camera canvas.
+    // Cover both 2D (e.g. 320x200) and WebGL (e.g. 512x512) fingerprint canvases.
+    const isFingerprintCanvas = (w, h) =>
+      w > 16 && h > 16 && w <= 600 && h <= 600 && !(w === 1280 && h === 720);
+
+    const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+    const origPutImageData = CanvasRenderingContext2D.prototype.putImageData;
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-    HTMLCanvasElement.prototype.toDataURL = function (...args) {
-      if (this.width > 0 && this.width < 400 && this.height > 0 && this.height < 200) {
-        const ctx = this.getContext('2d');
-        if (ctx) {
-          try {
-            const img = ctx.getImageData(0, 0, 1, 1);
-            img.data[0] = (img.data[0] ^ salt) & 255;
-            ctx.putImageData(img, 0, 0);
-          } catch (_) {}
-        }
+    const origToBlob = HTMLCanvasElement.prototype.toBlob;
+
+    // Clone into a fresh 2D canvas and perturb 1 pixel via the saved native putImageData.
+    // Works for both 2D and WebGL canvases and is immune to temporary putImageData overrides.
+    const buildSaltedCanvas = (sourceCanvas) => {
+      const tmp = document.createElement('canvas');
+      tmp.width = sourceCanvas.width;
+      tmp.height = sourceCanvas.height;
+      const tmpCtx = tmp.getContext('2d');
+      if (!tmpCtx) return null;
+      tmpCtx.drawImage(sourceCanvas, 0, 0);
+      const px = Math.min(sourceCanvas.width - 1, 1 + (salt % 5));
+      const py = Math.min(sourceCanvas.height - 1, 1 + ((salt * 3) % 5));
+      const img = origGetImageData.call(tmpCtx, px, py, 1, 1);
+      img.data[0] = (img.data[0] + salt) & 255;
+      img.data[1] = (img.data[1] ^ (salt & 7)) & 255;
+      img.data[3] = Math.max(1, img.data[3]);
+      origPutImageData.call(tmpCtx, img, px, py);
+      return tmp;
+    };
+
+    HTMLCanvasElement.prototype.toDataURL = maskNative(function toDataURL(...args) {
+      if (isFingerprintCanvas(this.width, this.height)) {
+        try {
+          const salted = buildSaltedCanvas(this);
+          if (salted) return origToDataURL.apply(salted, args);
+        } catch (_) {}
       }
       return origToDataURL.apply(this, args);
+    }, 'toDataURL');
+
+    if (typeof origToBlob === 'function') {
+      HTMLCanvasElement.prototype.toBlob = maskNative(function toBlob(...args) {
+        if (isFingerprintCanvas(this.width, this.height)) {
+          try {
+            const salted = buildSaltedCanvas(this);
+            if (salted) return origToBlob.apply(salted, args);
+          } catch (_) {}
+        }
+        return origToBlob.apply(this, args);
+      }, 'toBlob');
+    }
+  }
+
+  // Spoof WebGL vendor/renderer & small readPixels fingerprint buffers per slot
+  if (profile.webglVendor && profile.webglRenderer) {
+    const patchWebGLProto = (proto) => {
+      if (!proto) return;
+      const origGetParameter = proto.getParameter;
+      if (typeof origGetParameter === 'function') {
+        proto.getParameter = maskNative(function getParameter(param) {
+          if (param === 37445) return profile.webglVendor; // UNMASKED_VENDOR_WEBGL
+          if (param === 37446) return profile.webglRenderer; // UNMASKED_RENDERER_WEBGL
+          return origGetParameter.call(this, param);
+        }, 'getParameter');
+      }
+      const origReadPixels = proto.readPixels;
+      if (typeof origReadPixels === 'function' && profile.canvasSalt) {
+        proto.readPixels = maskNative(function readPixels(...args) {
+          const res = origReadPixels.apply(this, args);
+          const pixels = args[6];
+          const w = args[2];
+          const h = args[3];
+          if (pixels && pixels.length >= 4 && w * h <= 250000) {
+            try {
+              pixels[0] = (pixels[0] + profile.canvasSalt) & 255;
+            } catch (_) {}
+          }
+          return res;
+        }, 'readPixels');
+      }
     };
+    try {
+      patchWebGLProto(window.WebGLRenderingContext?.prototype);
+      patchWebGLProto(window.WebGL2RenderingContext?.prototype);
+    } catch (_) {}
+  }
+
+  // Add imperceptible deterministic per-slot noise to AudioBuffer fingerprint reads
+  if (profile.audioSalt && window.AudioBuffer?.prototype?.getChannelData) {
+    const saltedBuffers = new WeakSet();
+    const audioOffset = profile.audioSalt * 1e-7;
+    const origGetChannelData = AudioBuffer.prototype.getChannelData;
+    AudioBuffer.prototype.getChannelData = maskNative(function getChannelData(channel) {
+      const data = origGetChannelData.call(this, channel);
+      if (data && data.length > 0 && data.length <= 100000 && !saltedBuffers.has(this)) {
+        saltedBuffers.add(this);
+        try {
+          const step = Math.max(1, Math.floor(data.length / 32));
+          for (let i = 0; i < data.length; i += step) {
+            data[i] += audioOffset;
+          }
+        } catch (_) {}
+      }
+      return data;
+    }, 'getChannelData');
   }
 
   const NativeRTCPeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection;
@@ -546,6 +713,53 @@
 
   // --- Hook window.RTCPeerConnection to intercept Stranger's incoming MediaStream ---
   let activeCallId = 0;
+  const slotMdnsHost = `${(bridge.slotId || 'a').toLowerCase()}-${(cameraDeviceId || '00000000').slice(0, 12)}.local`;
+
+  function maskIceCandidateObj(cand) {
+    if (!cand || typeof cand.candidate !== 'string') return cand;
+    const parts = cand.candidate.split(' ');
+    const typIdx = parts.indexOf('typ');
+    if (parts.length < 8 || typIdx === -1) return cand;
+    const typ = parts[typIdx + 1];
+    let changed = false;
+    if (typ === 'host') {
+      parts[4] = slotMdnsHost;
+      changed = true;
+    } else if (typ === 'srflx') {
+      const raddrIdx = parts.indexOf('raddr');
+      if (raddrIdx !== -1 && parts[raddrIdx + 1]) {
+        parts[raddrIdx + 1] = '0.0.0.0';
+        changed = true;
+      }
+    }
+    if (!changed) return cand;
+    const maskedStr = parts.join(' ');
+    return new Proxy(cand, {
+      get(target, prop) {
+        if (prop === 'candidate') return maskedStr;
+        if (prop === 'address') return typ === 'host' ? slotMdnsHost : target.address;
+        if (prop === 'relatedAddress') return typ === 'srflx' ? '0.0.0.0' : target.relatedAddress;
+        if (prop === 'toJSON') {
+          return () => ({ ...target.toJSON(), candidate: maskedStr });
+        }
+        const val = target[prop];
+        return typeof val === 'function' ? val.bind(target) : val;
+      }
+    });
+  }
+
+  function maskIceEvent(ev) {
+    if (!ev || !ev.candidate) return ev;
+    const maskedCand = maskIceCandidateObj(ev.candidate);
+    if (maskedCand === ev.candidate) return ev;
+    return new Proxy(ev, {
+      get(target, prop) {
+        if (prop === 'candidate') return maskedCand;
+        const val = target[prop];
+        return typeof val === 'function' ? val.bind(target) : val;
+      }
+    });
+  }
 
   class HookedRTCPeerConnection extends NativeRTCPeerConnection {
     constructor(config, constraints) {
@@ -553,6 +767,28 @@
       const callId = ++activeCallId;
       let hasVideo = false;
       let hasAudio = false;
+
+      // Mask local LAN IPs in ICE candidates so Ome.TV's internalIP/ClientAddrI matches Firefox mDNS behavior
+      let userOnIceCandidate = null;
+      const origAddEventListener = this.addEventListener.bind(this);
+      this.addEventListener = (type, listener, options) => {
+        if (type === 'icecandidate' && typeof listener === 'function') {
+          return origAddEventListener(type, (ev) => listener.call(this, maskIceEvent(ev)), options);
+        }
+        return origAddEventListener(type, listener, options);
+      };
+      Object.defineProperty(this, 'onicecandidate', {
+        configurable: true,
+        get: () => userOnIceCandidate,
+        set: (fn) => {
+          userOnIceCandidate = typeof fn === 'function' ? fn : null;
+        }
+      });
+      origAddEventListener('icecandidate', (ev) => {
+        if (userOnIceCandidate) {
+          userOnIceCandidate.call(this, maskIceEvent(ev));
+        }
+      });
 
       bridge.sendStatus({ type: 'pc-created', callId });
 

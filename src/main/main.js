@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, globalShortcut } = require('electron');
 
 const DEBUG_LOG_PATH = app.isPackaged
   ? path.join(app.getPath('userData'), 'popup-debug.log')
@@ -21,6 +21,10 @@ function logDebug(msg) {
 // Allow WebAudio & video autoplay without user gesture and ensure local WebRTC ICE works without mDNS issues
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
+if (process.platform === 'linux') {
+  // Enable XDG GlobalShortcuts portal so Electron globalShortcut works on Wayland (e.g. KDE Plasma)
+  app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal');
+}
 
 const TOP_BAR_HEIGHT = 54;
 const BOTTOM_DECK_HEIGHT = 340;
@@ -83,6 +87,25 @@ const CHROME_VERSIONS = [
 const HW_CONCURRENCY_OPTIONS = [4, 6, 8, 12, 16];
 const DEVICE_MEMORY_OPTIONS = [4, 8];
 
+const WEBGL_PROFILES = [
+  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+  { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+  { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 7600 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+  { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+  { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)' }
+];
+
+const SCREEN_PROFILES = [
+  { width: 1920, height: 1080 },
+  { width: 2560, height: 1440 },
+  { width: 1680, height: 1050 },
+  { width: 1536, height: 864 },
+  { width: 1440, height: 900 },
+  { width: 1366, height: 768 }
+];
+
 let slotProfiles = null;
 
 function getProfilesPath() {
@@ -102,7 +125,22 @@ function pickDifferent(list, exclude = []) {
 
 function generateSlotProfile(slotId, previousProfile = null, otherProfile = null) {
   const prevSalt = previousProfile?.canvasSalt || 0;
-  const salts = [1, 2, 3, 4, 5, 6, 7].filter((s) => s !== prevSalt && s !== otherProfile?.canvasSalt);
+  const salts = [1, 2, 3, 4, 5, 6, 7, 9, 11, 13].filter((s) => s !== prevSalt && s !== otherProfile?.canvasSalt);
+  const audioSalts = [1, 2, 3, 4, 5, 6, 7, 8, 9].filter(
+    (s) => s !== previousProfile?.audioSalt && s !== otherProfile?.audioSalt
+  );
+  const webglCandidates = WEBGL_PROFILES.filter(
+    (w) => w.renderer !== previousProfile?.webglRenderer && w.renderer !== otherProfile?.webglRenderer
+  );
+  const webgl = (webglCandidates.length ? webglCandidates : WEBGL_PROFILES)[
+    crypto.randomInt(webglCandidates.length ? webglCandidates.length : WEBGL_PROFILES.length)
+  ];
+  const screenCandidates = SCREEN_PROFILES.filter(
+    (s) => s.width !== previousProfile?.screenWidth && s.width !== otherProfile?.screenWidth
+  );
+  const scr = (screenCandidates.length ? screenCandidates : SCREEN_PROFILES)[
+    crypto.randomInt(screenCandidates.length ? screenCandidates.length : SCREEN_PROFILES.length)
+  ];
   return {
     slotId,
     cameraLabel: pickDifferent(CAMERA_LABELS, [previousProfile?.cameraLabel, otherProfile?.cameraLabel]),
@@ -114,9 +152,14 @@ function generateSlotProfile(slotId, previousProfile = null, otherProfile = null
     micGroupId: randomHex(32),
     speakerGroupId: randomHex(32),
     chromeVersion: pickDifferent(CHROME_VERSIONS, [previousProfile?.chromeVersion, otherProfile?.chromeVersion]),
-    hardwareConcurrency: pickDifferent(HW_CONCURRENCY_OPTIONS, [previousProfile?.hardwareConcurrency]),
-    deviceMemory: pickDifferent(DEVICE_MEMORY_OPTIONS, [previousProfile?.deviceMemory]),
+    hardwareConcurrency: pickDifferent(HW_CONCURRENCY_OPTIONS, [previousProfile?.hardwareConcurrency, otherProfile?.hardwareConcurrency]),
+    deviceMemory: pickDifferent(DEVICE_MEMORY_OPTIONS, [previousProfile?.deviceMemory, otherProfile?.deviceMemory]),
     canvasSalt: salts[crypto.randomInt(salts.length)],
+    audioSalt: audioSalts[crypto.randomInt(audioSalts.length)],
+    webglVendor: webgl.vendor,
+    webglRenderer: webgl.renderer,
+    screenWidth: scr.width,
+    screenHeight: scr.height,
     rotatedAt: new Date().toISOString()
   };
 }
@@ -139,7 +182,13 @@ function ensureSlotProfiles() {
     if (parsed && typeof parsed === 'object') loaded = parsed;
   } catch (_) {}
 
-  const valid = (p) => p && typeof p.cameraLabel === 'string' && typeof p.cameraDeviceId === 'string';
+  const valid = (p) =>
+    p &&
+    typeof p.cameraLabel === 'string' &&
+    typeof p.cameraDeviceId === 'string' &&
+    typeof p.webglRenderer === 'string' &&
+    typeof p.screenWidth === 'number' &&
+    typeof p.audioSalt === 'number';
   const profA = valid(loaded.A) ? loaded.A : generateSlotProfile('A');
   const profB = valid(loaded.B) ? loaded.B : generateSlotProfile('B', null, profA);
   slotProfiles = { A: profA, B: profB };
@@ -185,6 +234,24 @@ function setupSessionPermissions(ses, slotId) {
     const allowed = ['media', 'mediaKeySystem', 'clipboard-read', 'fullscreen', 'pointerLock'];
     return allowed.includes(permission);
   });
+
+  // Keep Sec-CH-UA client hints aligned with each slot's spoofed Chrome version
+  if (slotId === 'A' || slotId === 'B') {
+    ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      const profile = getSlotProfile(slotId);
+      const major = (profile.chromeVersion || '142.0.0.0').split('.')[0];
+      const headers = { ...details.requestHeaders };
+      for (const key of Object.keys(headers)) {
+        const lower = key.toLowerCase();
+        if (lower === 'sec-ch-ua') {
+          headers[key] = `"Chromium";v="${major}", "Google Chrome";v="${major}", "Not_A Brand";v="24"`;
+        } else if (lower === 'sec-ch-ua-full-version-list') {
+          headers[key] = `"Chromium";v="${profile.chromeVersion}", "Google Chrome";v="${profile.chromeVersion}", "Not_A Brand";v="24.0.0.0"`;
+        }
+      }
+      callback({ requestHeaders: headers });
+    });
+  }
 
   // Strip COOP header so OAuth popups can postMessage back to window.opener
   ses.webRequest.onHeadersReceived((details, callback) => {
@@ -277,6 +344,7 @@ function createSlotView(slotId, partitionName) {
           height: 700,
           autoHideMenuBar: true,
           webPreferences: {
+            partition: partitionName,
             sandbox: false,
             contextIsolation: true,
             nodeIntegration: false
@@ -517,6 +585,39 @@ ipcMain.handle('admin:clear-session', async (_event, { slotId }) => {
   return { ok: true, profile };
 });
 
+ipcMain.handle('admin:sync-global-shortcuts', (_event, bindings) => {
+  globalShortcut.unregisterAll();
+  const registered = [];
+  const failed = [];
+  if (!Array.isArray(bindings)) return { registered, failed };
+
+  const seenAccel = new Set();
+  for (const item of bindings) {
+    const actionKey = item?.actionKey;
+    const accelerator = item?.accelerator;
+    if (!actionKey || !accelerator || seenAccel.has(accelerator)) continue;
+    seenAccel.add(accelerator);
+    try {
+      const ok = globalShortcut.register(accelerator, () => {
+        logDebug(`[GlobalShortcut] Triggered ${actionKey} (${accelerator})`);
+        if (adminWindow && !adminWindow.isDestroyed()) {
+          adminWindow.webContents.send('global-shortcut:triggered', actionKey);
+        }
+      });
+      if (ok) {
+        registered.push(actionKey);
+      } else {
+        failed.push({ actionKey, accelerator });
+      }
+    } catch (err) {
+      logDebug(`[GlobalShortcut] Failed to register ${accelerator} (${actionKey}): ${err.message}`);
+      failed.push({ actionKey, accelerator });
+    }
+  }
+  logDebug(`[GlobalShortcut] Registered ${registered.length} global shortcut(s) [${bindings.map((b) => b.accelerator).join(', ')}], ${failed.length} failed`);
+  return { registered, failed };
+});
+
 ipcMain.on('admin:open-devtools', (_event, target) => {
   if (target === 'admin') {
     adminWindow?.webContents.openDevTools({ mode: 'detach' });
@@ -535,6 +636,10 @@ app.whenReady().then(() => {
       createMainWindow();
     }
   });
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
 });
 
 app.on('window-all-closed', () => {
